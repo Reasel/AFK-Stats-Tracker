@@ -1,6 +1,7 @@
 package com.afkstatstracker;
 
 import com.google.gson.Gson;
+import java.awt.BasicStroke;
 import java.awt.BorderLayout;
 import java.awt.Color;
 import java.awt.Component;
@@ -20,6 +21,7 @@ import java.awt.event.KeyAdapter;
 import java.awt.event.KeyEvent;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
+import java.awt.image.BufferedImage;
 import java.util.Collections;
 import java.util.List;
 import javax.swing.BorderFactory;
@@ -44,7 +46,8 @@ import net.runelite.client.ui.PluginPanel;
 
 public class AfkStatsTrackerPanel extends PluginPanel
 {
-	private static final String SITE_URL = "https://afk.statstracker.workers.dev/";
+	private static final String SITE_URL = SessionExportUrl.SITE_URL;
+	private static final ImageIcon UPLOAD_ICON = createUploadIcon();
 
 	private final AfkStatsTrackerPlugin plugin;
 	private final SessionHistoryManager sessionHistoryManager;
@@ -53,6 +56,7 @@ public class AfkStatsTrackerPanel extends PluginPanel
 	private Timer timer;
 	private JButton startButton;
 	private JButton stopButton;
+	private JLabel autoTrackStatusLabel;
 	private JLabel consistencyValueLabel;
 	private JLabel avgIntervalValueLabel;
 	private JLabel avgDistanceValueLabel;
@@ -94,13 +98,11 @@ public class AfkStatsTrackerPanel extends PluginPanel
 		startButton.addActionListener(e -> {
 			plugin.startSession();
 			updateStats();
-			timer.start();
 			startButton.setEnabled(false);
 			stopButton.setEnabled(true);
 		});
 
 		stopButton.addActionListener(e -> {
-			timer.stop();
 			plugin.stopSession();
 			startButton.setEnabled(true);
 			stopButton.setEnabled(false);
@@ -111,6 +113,31 @@ public class AfkStatsTrackerPanel extends PluginPanel
 		buttonPanel.add(startButton);
 		buttonPanel.add(stopButton);
 		buttonPanel.setMaximumSize(new Dimension(Integer.MAX_VALUE, buttonPanel.getPreferredSize().height));
+
+		// Timeline window buttons (matching Reimagined World Map's in-game popup + standalone window controls)
+		JPanel timelineButtonPanel = new JPanel(new GridLayout(1, 2, 5, 0));
+		JButton openTimelineButton = new JButton("Timeline");
+		openTimelineButton.setMargin(new java.awt.Insets(2, 4, 2, 4));
+		openTimelineButton.setToolTipText("Open auto-tracked session timeline over the game");
+		openTimelineButton.addActionListener(e -> plugin.toggleTimelinePopup());
+
+		JButton openWindowButton = new JButton("In Window");
+		openWindowButton.setMargin(new java.awt.Insets(2, 4, 2, 4));
+		openWindowButton.setToolTipText("Open auto-tracked session timeline in its own window");
+		openWindowButton.addActionListener(e -> plugin.toggleStandaloneWindow());
+
+		timelineButtonPanel.add(openTimelineButton);
+		timelineButtonPanel.add(openWindowButton);
+		timelineButtonPanel.setBorder(BorderFactory.createEmptyBorder(5, 0, 0, 0));
+		timelineButtonPanel.setMaximumSize(new Dimension(Integer.MAX_VALUE, timelineButtonPanel.getPreferredSize().height));
+
+		JPanel autoTrackStatusRow = new JPanel(new BorderLayout());
+		autoTrackStatusRow.setBorder(BorderFactory.createEmptyBorder(4, 2, 0, 2));
+		autoTrackStatusLabel = new JLabel("Auto-track: ready");
+		autoTrackStatusLabel.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 11));
+		autoTrackStatusLabel.setForeground(Color.GRAY);
+		autoTrackStatusRow.add(autoTrackStatusLabel, BorderLayout.WEST);
+		autoTrackStatusRow.setMaximumSize(new Dimension(Integer.MAX_VALUE, autoTrackStatusRow.getPreferredSize().height));
 
 		// Stats panel
 		JPanel statsPanel = new JPanel();
@@ -153,11 +180,16 @@ public class AfkStatsTrackerPanel extends PluginPanel
 		refreshHistoryPanel();
 
 		topPanel.add(buttonPanel);
+		topPanel.add(timelineButtonPanel);
+		topPanel.add(autoTrackStatusRow);
 		topPanel.add(statsPanel);
 		topPanel.add(historyHeader);
 
 		add(topPanel, BorderLayout.NORTH);
 		add(historyScrollPane, BorderLayout.CENTER);
+
+		updateStats();
+		timer.start();
 
 		JLabel siteLink = new JLabel("View community stats ↗");
 		siteLink.setForeground(ColorScheme.BRAND_ORANGE);
@@ -310,6 +342,19 @@ public class AfkStatsTrackerPanel extends PluginPanel
 			session.getClickCount()));
 		statsLabel.setForeground(Color.GRAY);
 
+		// Upload icon
+		JLabel uploadIcon = createHoverIcon(
+			UPLOAD_ICON,
+			"Upload session to community stats site");
+		uploadIcon.addMouseListener(new MouseAdapter()
+		{
+			@Override
+			public void mouseClicked(MouseEvent e)
+			{
+				LinkBrowser.browse(SessionExportUrl.buildSubmitUrl(session, gson));
+			}
+		});
+
 		// Copy icon
 		JLabel copyIcon = createHoverIcon(
 			new ImageIcon(ImageUtil.loadImageResource(AfkStatsTrackerPanel.class, "copy.png")),
@@ -358,8 +403,10 @@ public class AfkStatsTrackerPanel extends PluginPanel
 		// Icons panel
 		JPanel iconsPanel = new JPanel();
 		iconsPanel.setLayout(new BoxLayout(iconsPanel, BoxLayout.X_AXIS));
+		iconsPanel.add(uploadIcon);
+		iconsPanel.add(Box.createRigidArea(new Dimension(2, 0)));
 		iconsPanel.add(copyIcon);
-		iconsPanel.add(Box.createRigidArea(new Dimension(5, 0)));
+		iconsPanel.add(Box.createRigidArea(new Dimension(2, 0)));
 		iconsPanel.add(deleteIcon);
 
 		JPanel textPanel = new JPanel(new GridLayout(2, 1));
@@ -437,15 +484,26 @@ public class AfkStatsTrackerPanel extends PluginPanel
 
 	static Session roundForExport(Session session)
 	{
-		return new Session(
-			session.getId(),
-			session.getName(),
-			session.getStartTime(),
-			session.getEndTime(),
-			session.getClickCount(),
-			session.getConsistencyScore(),
-			Math.round(session.getAvgInterval() * 100) / 100.0,
-			Math.round(session.getAvgDistancePercent() * 100) / 100.0);
+		return SessionExportUrl.roundForExport(session);
+	}
+
+	private static ImageIcon createUploadIcon()
+	{
+		BufferedImage img = new BufferedImage(16, 16, BufferedImage.TYPE_INT_ARGB);
+		Graphics2D g2 = img.createGraphics();
+		g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+		g2.setColor(new Color(200, 200, 200));
+		g2.setStroke(new BasicStroke(1.6f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+		// Upward arrow
+		g2.drawLine(8, 10, 8, 2);
+		g2.drawLine(4, 6, 8, 2);
+		g2.drawLine(12, 6, 8, 2);
+		// Base tray
+		g2.drawLine(3, 11, 3, 13);
+		g2.drawLine(3, 13, 13, 13);
+		g2.drawLine(13, 13, 13, 11);
+		g2.dispose();
+		return new ImageIcon(img);
 	}
 
 	private void makeEditable(JPanel row, Session session, JLabel nameLabel)
@@ -495,6 +553,7 @@ public class AfkStatsTrackerPanel extends PluginPanel
 
 	public void updateStats()
 	{
+		updateAutoTrackStatus();
 		sessionElapsedLabel.setText(DurationFormatter.format(plugin.getSessionElapsedMs()));
 		sessionClicksLabel.setText(" · " + plugin.getClickCount() + " clicks");
 		int consistency = (int) plugin.getConsistency();
@@ -506,6 +565,34 @@ public class AfkStatsTrackerPanel extends PluginPanel
 		double avgDistance = plugin.getAverageClickDistance();
 		avgDistanceValueLabel.setText(String.format("%.1f%%", avgDistance));
 		distanceIndicator.setValue(avgDistance);
+	}
+
+	private void updateAutoTrackStatus()
+	{
+		if (autoTrackStatusLabel == null)
+		{
+			return;
+		}
+		if (!plugin.isAutoTrackEnabled())
+		{
+			autoTrackStatusLabel.setText("Auto-track: off");
+			autoTrackStatusLabel.setForeground(Color.GRAY);
+			return;
+		}
+		int count = plugin.getAutoTrackClickCount();
+		if (plugin.isLoggedIn())
+		{
+			autoTrackStatusLabel.setText(String.format(
+				"● Auto-track: %d clicks · %s",
+				count,
+				DurationFormatter.format(plugin.getAutoTrackElapsedMs())));
+			autoTrackStatusLabel.setForeground(new Color(76, 195, 106));
+		}
+		else
+		{
+			autoTrackStatusLabel.setText(String.format("● Auto-track paused (%d clicks)", count));
+			autoTrackStatusLabel.setForeground(ColorScheme.BRAND_ORANGE);
+		}
 	}
 
 	public void stopTimer()
