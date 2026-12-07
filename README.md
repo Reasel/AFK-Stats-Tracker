@@ -18,6 +18,12 @@ With **Auto-track clicks** enabled (on by default), the plugin records every cli
 
 The timeline shows the whole run: click intervals over time, logged-out gaps, and draggable **Start** and **End** markers. Stats update live for the range you select, and **Save Session** stores that range in your session history. Turn **Live** off to freeze the view at the current moment while tracking keeps going in the background. Auto-tracked data stays in memory until you clear it or close RuneLite.
 
+![Auto-tracking clicks with the timeline open over the game](timeline-popup.png)
+
+Open the same timeline in its own resizable window with **In Window**:
+
+![Session timeline in a separate window](timeline-window.png)
+
 ## Session History
 
 Session history shows your most recent sessions first. Click a session name to rename it. Sessions can be copied to clipboard or deleted (with confirmation). The Start/Stop buttons and live stats stay pinned in place; only the history list scrolls when it grows long.
