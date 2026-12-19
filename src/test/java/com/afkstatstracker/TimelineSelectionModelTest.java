@@ -1,5 +1,7 @@
 package com.afkstatstracker;
 
+import java.awt.event.MouseEvent;
+import javax.swing.SwingUtilities;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.Test;
 import static org.junit.Assert.assertEquals;
@@ -8,6 +10,31 @@ import static org.junit.Assert.assertTrue;
 
 public class TimelineSelectionModelTest
 {
+	@Test
+	public void testMarkerDragPublishesFinalSelectionOnce() throws Exception
+	{
+		SwingUtilities.invokeAndWait(() -> {
+			long start = System.currentTimeMillis() - 10_800_000L;
+			AutoTrackLog log = new AutoTrackLog(start);
+			log.recordClick(start, 0, 0, 800, 600);
+			TimelineSelectionModel model = new TimelineSelectionModel();
+			AtomicInteger updates = new AtomicInteger();
+			model.addListener(updates::incrementAndGet);
+			TimelineChartPanel chart = new TimelineChartPanel(log, model, null);
+			chart.setSize(900, 360);
+			chart.dispatchEvent(new MouseEvent(chart, MouseEvent.MOUSE_PRESSED, 0, 0, 50, 170, 1, false, MouseEvent.BUTTON1));
+			for (int x = 60; x <= 400; x += 10)
+			{
+				chart.dispatchEvent(new MouseEvent(chart, MouseEvent.MOUSE_DRAGGED, 0, MouseEvent.BUTTON1_DOWN_MASK, x, 170, 0, false));
+			}
+			assertTrue(model.resolveStartMs(start, System.currentTimeMillis()) > start);
+			assertEquals(0, updates.get());
+			chart.dispatchEvent(new MouseEvent(chart, MouseEvent.MOUSE_RELEASED, 0, 0, 400, 170, 1, false, MouseEvent.BUTTON1));
+			assertEquals(1, updates.get());
+			assertFalse(model.isAdjusting());
+		});
+	}
+
 	@Test
 	public void testDefaultsPinnedToFullRange()
 	{

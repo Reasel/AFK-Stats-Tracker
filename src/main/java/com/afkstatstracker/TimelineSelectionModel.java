@@ -10,6 +10,7 @@ public class TimelineSelectionModel
 {
 	private final List<Runnable> listeners = new CopyOnWriteArrayList<>();
 
+	private boolean adjusting;
 	private Long startMarkerMs;
 	private Long endMarkerMs;
 	private boolean pinStartToFirst = true;
@@ -106,8 +107,26 @@ public class TimelineSelectionModel
 		notifyListeners();
 	}
 
+	boolean isAdjusting()
+	{
+		return adjusting;
+	}
+
+	void setAdjusting(boolean adjusting)
+	{
+		this.adjusting = adjusting;
+		if (!adjusting)
+		{
+			notifyListeners();
+		}
+	}
+
 	private void notifyListeners()
 	{
+		if (adjusting)
+		{
+			return;
+		}
 		for (Runnable listener : listeners)
 		{
 			listener.run();

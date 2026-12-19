@@ -117,6 +117,15 @@ public class AfkStatsTrackerPlugin extends Plugin
 		return configManager.getConfig(AfkStatsTrackerConfig.class);
 	}
 
+	static void seedDemoSession(AutoTrackLog log, long now)
+	{
+		long start = now - 3 * 60 * 60_000L;
+		for (int i = 0; i < 21_600; i++)
+		{
+			log.recordClick(start + i * 500L, i % 800, 1, 800, 600);
+		}
+	}
+
 	@Override
 	protected void startUp() throws Exception
 	{
@@ -141,6 +150,10 @@ public class AfkStatsTrackerPlugin extends Plugin
 		loggedIn = client.getGameState() == GameState.LOGGED_IN;
 		long now = System.currentTimeMillis();
 		autoTrackLog = new AutoTrackLog(now);
+		if (Boolean.getBoolean("afkStatsTracker.demoSession"))
+		{
+			seedDemoSession(autoTrackLog, now);
+		}
 		autoTrackLog.setLoggedIn(loggedIn, now);
 		selectionModel = new TimelineSelectionModel();
 		mouseListener = new MouseClickCounterListener();
