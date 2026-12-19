@@ -39,6 +39,9 @@ tasks.register('run', JavaExec) {
     classpath = sourceSets.test.runtimeClasspath
     mainClass = pluginMainClass
 
+    if (project.hasProperty('demoSession')) {
+        systemProperty 'afkStatsTracker.demoSession', 'true'
+    }
     jvmArgs "-ea"
     args "--developer-mode", "--debug"
 }

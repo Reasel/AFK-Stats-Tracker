@@ -46,7 +46,9 @@ public class AutoTrackLog
 			{
 				trackingStartTime = timestamp;
 			}
-			clicks.add(new ClickRecord(timestamp, x, y, canvasWidth, canvasHeight));
+			// Keep range searches valid even if the system clock moves backwards.
+			int index = timestamp >= getLastClickTime() ? clicks.size() : upperBound(timestamp);
+			clicks.add(index, new ClickRecord(timestamp, x, y, canvasWidth, canvasHeight));
 		}
 		notifyListeners();
 	}
@@ -90,21 +92,42 @@ public class AutoTrackLog
 
 	public synchronized List<ClickRecord> getClicksInRange(long startMs, long endMs)
 	{
-		if (clicks.isEmpty() || endMs < startMs)
+		return slice(startMs, endMs, false);
+	}
+
+	synchronized List<ClickRecord> getChartClicks(long startMs, long endMs)
+	{
+		// The first visible interval begins at the preceding click.
+		return slice(startMs, endMs, true);
+	}
+
+	private List<ClickRecord> slice(long startMs, long endMs, boolean includePrevious)
+	{
+		if (endMs < startMs)
 		{
 			return new ArrayList<>();
 		}
+		int from = startMs == Long.MIN_VALUE ? 0 : upperBound(startMs - 1);
+		return new ArrayList<>(clicks.subList(includePrevious && from > 0 ? from - 1 : from, upperBound(endMs)));
+	}
 
-		List<ClickRecord> result = new ArrayList<>();
-		for (ClickRecord click : clicks)
+	synchronized int upperBound(long timestamp)
+	{
+		int lo = 0;
+		int hi = clicks.size();
+		while (lo < hi)
 		{
-			long t = click.getTimestamp();
-			if (t >= startMs && t <= endMs)
+			int mid = (lo + hi) >>> 1;
+			if (clicks.get(mid).getTimestamp() <= timestamp)
 			{
-				result.add(click);
+				lo = mid + 1;
+			}
+			else
+			{
+				hi = mid;
 			}
 		}
-		return result;
+		return lo;
 	}
 
 	public synchronized List<long[]> getPauseSpans(long nowMs)

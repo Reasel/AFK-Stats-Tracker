@@ -15,6 +15,7 @@ import java.awt.Stroke;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import java.awt.event.MouseWheelEvent;
+import java.awt.image.BufferedImage;
 import java.text.SimpleDateFormat;
 import java.util.Arrays;
 import java.util.Date;
@@ -109,6 +110,40 @@ public class TimelineChartPanel extends JPanel
 	private long panOrigViewStart;
 	private long panOrigViewEnd;
 	private Point hoverPoint;
+	private BufferedImage chartImage;
+	private boolean chartDirty;
+	private long[] hoverIntervals;
+	private long renderedStart;
+	private final JPopupMenu contextMenu = new JPopupMenu();
+	private final JMenuItem startItem;
+	private final JMenuItem endItem;
+	private long menuTime;
+	private BufferedImage selectedClicks;
+	private BufferedImage unselectedClicks;
+
+	private boolean draggingMarker()
+	{
+		return dragTarget == DragTarget.START_MARKER || dragTarget == DragTarget.END_MARKER;
+	}
+
+	private void finishDrag()
+	{
+		if (draggingMarker())
+		{
+			selectedClicks = null;
+			unselectedClicks = null;
+			selectionModel.setAdjusting(false);
+		}
+		dragTarget = DragTarget.NONE;
+	}
+
+	@Override
+	public void removeNotify()
+	{
+		finishDrag();
+		chartImage = null;
+		super.removeNotify();
+	}
 
 	public TimelineChartPanel(
 		AutoTrackLog autoTrackLog,
@@ -124,6 +159,21 @@ public class TimelineChartPanel extends JPanel
 		setOpaque(true);
 		setPreferredSize(new Dimension(720, 280));
 		setMinimumSize(new Dimension(320, 160));
+
+		startItem = menuItem("", () -> {
+			long now = getEffectiveNowMs();
+			selectionModel.setStartMarker(menuTime, getFirstReferenceMs(now), now);
+		});
+		endItem = menuItem("", () -> {
+			long now = getEffectiveNowMs();
+			selectionModel.setEndMarker(menuTime, getFirstReferenceMs(now), now);
+		});
+		contextMenu.add(startItem);
+		contextMenu.add(endItem);
+		contextMenu.addSeparator();
+		contextMenu.add(menuItem("Select Full Session", selectionModel::resetToFull));
+		contextMenu.add(menuItem("Zoom to Selection", this::fitSelection));
+		contextMenu.add(menuItem("Reset Zoom (Fit All)", this::fitAll));
 
 		MouseHandler handler = new MouseHandler();
 		addMouseListener(handler);
@@ -168,13 +218,13 @@ public class TimelineChartPanel extends JPanel
 			this.frozenNowMs = System.currentTimeMillis();
 		}
 		this.livePreview = live;
-		repaint();
+		refreshChart();
 	}
 
 	public void fitAll()
 	{
 		autoFit = true;
-		repaint();
+		refreshChart();
 	}
 
 	public void fitSelection()
@@ -195,11 +245,15 @@ public class TimelineChartPanel extends JPanel
 			viewStartMs = Math.max(first, center - MIN_VIEW_SPAN_MS / 2);
 			viewEndMs = Math.min(domainEnd, viewStartMs + MIN_VIEW_SPAN_MS);
 		}
-		repaint();
+		refreshChart();
 	}
 
 	public void zoomBy(double factor, double anchorFraction)
 	{
+		if (draggingMarker())
+		{
+			return;
+		}
 		long now = getEffectiveNowMs();
 		long domainStart = getDomainStartMs();
 		long domainEnd = getDomainEndMs(now);
@@ -214,7 +268,7 @@ public class TimelineChartPanel extends JPanel
 			autoFit = true;
 			viewStartMs = domainStart;
 			viewEndMs = domainEnd;
-			repaint();
+			refreshChart();
 			return;
 		}
 
@@ -237,7 +291,13 @@ public class TimelineChartPanel extends JPanel
 		autoFit = false;
 		viewStartMs = nextStart;
 		viewEndMs = nextEnd;
-		repaint();
+		refreshChart();
+	}
+
+	long getFirstReferenceMs(long now)
+	{
+		long first = autoTrackLog.getFirstClickTime();
+		return livePreview || first <= now ? first : getDomainStartMs();
 	}
 
 	private long getDomainStartMs()
@@ -256,6 +316,10 @@ public class TimelineChartPanel extends JPanel
 
 	private void ensureViewport(long domainStart, long domainEnd)
 	{
+		if (draggingMarker())
+		{
+			return;
+		}
 		if (autoFit || viewEndMs <= viewStartMs)
 		{
 			viewStartMs = domainStart;
@@ -307,11 +371,61 @@ public class TimelineChartPanel extends JPanel
 		return plot.y + plot.height - (int) Math.round(norm * (plot.height - 8)) - 4;
 	}
 
+	void refreshChart()
+	{
+		chartDirty = true;
+		repaint();
+	}
+
 	@Override
 	protected void paintComponent(Graphics g)
 	{
-		super.paintComponent(g);
-		Graphics2D g2 = (Graphics2D) g.create();
+		Rectangle plot = getPlotRect();
+		if (dragTarget != DragTarget.NONE)
+		{
+			super.paintComponent(g);
+			Graphics2D graphics = (Graphics2D) g.create();
+			drawChart(graphics, plot);
+			graphics.dispose();
+			return;
+		}
+
+		// Mouse motion changes only the overlay between live updates.
+		Graphics2D target = (Graphics2D) g;
+		double scaleX = target.getTransform().getScaleX();
+		double scaleY = target.getTransform().getScaleY();
+		int width = (int) Math.ceil(getWidth() * scaleX);
+		int height = (int) Math.ceil(getHeight() * scaleY);
+		if (chartImage == null || chartImage.getWidth() != width || chartImage.getHeight() != height)
+		{
+			chartImage = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);
+			chartDirty = true;
+		}
+		if (chartDirty)
+		{
+			Graphics2D graphics = chartImage.createGraphics();
+			graphics.scale(scaleX, scaleY);
+			super.paintComponent(graphics);
+			drawChart(graphics, plot);
+			graphics.dispose();
+			chartDirty = false;
+		}
+		g.drawImage(chartImage, 0, 0, getWidth(), getHeight(), null);
+		if (hoverPoint != null && plot.contains(hoverPoint) && !contextMenu.isVisible())
+		{
+			Graphics2D overlay = (Graphics2D) g.create();
+			overlay.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+			overlay.setColor(new Color(255, 255, 255, 70));
+			overlay.setStroke(DASHED_STROKE);
+			overlay.drawLine(hoverPoint.x, plot.y, hoverPoint.x, plot.y + plot.height + STRIP_HEIGHT);
+			overlay.setStroke(target.getStroke());
+			drawHoverTooltip(overlay, plot, renderedStart);
+			overlay.dispose();
+		}
+	}
+
+	private void drawChart(Graphics2D g2, Rectangle plot)
+	{
 		g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
 		g2.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
 		g2.setRenderingHint(RenderingHints.KEY_FRACTIONALMETRICS, RenderingHints.VALUE_FRACTIONALMETRICS_ON);
@@ -321,7 +435,6 @@ public class TimelineChartPanel extends JPanel
 		long domainEnd = getDomainEndMs(now);
 		ensureViewport(domainStart, domainEnd);
 
-		Rectangle plot = getPlotRect();
 		int stripTop = plot.y + plot.height;
 		int stripBottom = stripTop + STRIP_HEIGHT;
 
@@ -331,10 +444,7 @@ public class TimelineChartPanel extends JPanel
 		g2.setColor(STRIP_BG);
 		g2.fillRect(plot.x, stripTop, plot.width, STRIP_HEIGHT);
 
-		List<ClickRecord> clicks = livePreview
-			? autoTrackLog.getClicks()
-			: autoTrackLog.getClicksInRange(Long.MIN_VALUE, now);
-		long firstRef = clicks.isEmpty() ? domainStart : clicks.get(0).getTimestamp();
+		long firstRef = getFirstReferenceMs(now);
 		long selStart = selectionModel.resolveStartMs(firstRef, now);
 		long selEnd = selectionModel.resolveEndMs(firstRef, now);
 
@@ -363,20 +473,30 @@ public class TimelineChartPanel extends JPanel
 		drawXAxis(g2, plotG, plot, stripBottom);
 
 		// Click intervals & click strip
-		drawClicks(plotG, plot, stripTop, clicks, selStart, selEnd);
-
-		// Empty state hint
-		if (clicks.isEmpty())
+		if (draggingMarker())
 		{
-			drawEmptyHint(plotG, plot);
+			// Only the selection boundaries move during a drag.
+			if (selectedClicks == null || selectedClicks.getWidth() != plot.width
+				|| selectedClicks.getHeight() != plot.height + STRIP_HEIGHT)
+			{
+				List<ClickRecord> clicks = visibleClicks(now);
+				selectedClicks = renderClicks(plot, clicks, true);
+				unselectedClicks = renderClicks(plot, clicks, false);
+			}
+			drawClickSlice(plotG, plot, unselectedClicks, plot.x, bandLeft);
+			drawClickSlice(plotG, plot, selectedClicks, bandLeft, bandRight + 1);
+			drawClickSlice(plotG, plot, unselectedClicks, bandRight + 1, plot.x + plot.width);
+		}
+		else
+		{
+			renderedStart = selStart;
+			hoverIntervals = drawClicks(plotG, plot, stripTop, visibleClicks(now), selStart, selEnd);
 		}
 
-		// Hover crosshair inside plot
-		if (hoverPoint != null && plot.contains(hoverPoint))
+		// Empty state hint
+		if (autoTrackLog.isEmpty() || (!livePreview && autoTrackLog.getFirstClickTime() > now))
 		{
-			plotG.setColor(new Color(255, 255, 255, 70));
-			plotG.setStroke(DASHED_STROKE);
-			plotG.drawLine(hoverPoint.x, plot.y, hoverPoint.x, stripBottom);
+			drawEmptyHint(plotG, plot);
 		}
 
 		plotG.dispose();
@@ -387,14 +507,6 @@ public class TimelineChartPanel extends JPanel
 
 		// Start and End marker lines + handles (drawn unclipped above plot)
 		drawMarkers(g2, plot, stripBottom, selStartX, selEndX);
-
-		// Hover tooltip
-		if (hoverPoint != null && plot.contains(hoverPoint) && dragTarget == DragTarget.NONE)
-		{
-			drawHoverTooltip(g2, plot, clicks, selStart);
-		}
-
-		g2.dispose();
 	}
 
 	private void drawPauseSpans(Graphics2D g2, Rectangle plot, List<long[]> spans, long effectiveNowMs)
@@ -492,7 +604,32 @@ public class TimelineChartPanel extends JPanel
 		return 6 * 60 * 60_000L;
 	}
 
-	private void drawClicks(
+	private List<ClickRecord> visibleClicks(long now)
+	{
+		return autoTrackLog.getChartClicks(viewStartMs, livePreview ? viewEndMs : Math.min(viewEndMs, now));
+	}
+
+	private BufferedImage renderClicks(Rectangle plot, List<ClickRecord> clicks, boolean selected)
+	{
+		BufferedImage image = new BufferedImage(plot.width, plot.height + STRIP_HEIGHT, BufferedImage.TYPE_INT_ARGB_PRE);
+		Graphics2D g = image.createGraphics();
+		g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+		g.translate(-plot.x, -plot.y);
+		drawClicks(g, plot, plot.y + plot.height, clicks, selected ? Long.MIN_VALUE : Long.MAX_VALUE, Long.MAX_VALUE);
+		g.dispose();
+		return image;
+	}
+
+	private static void drawClickSlice(Graphics2D g, Rectangle plot, BufferedImage image, int left, int right)
+	{
+		if (right > left)
+		{
+			g.drawImage(image, left, plot.y, right, plot.y + image.getHeight(),
+				left - plot.x, 0, right - plot.x, image.getHeight(), null);
+		}
+	}
+
+	private long[] drawClicks(
 		Graphics2D g2,
 		Rectangle plot,
 		int stripTop,
@@ -500,16 +637,13 @@ public class TimelineChartPanel extends JPanel
 		long selStart,
 		long selEnd)
 	{
-		if (clicks.isEmpty())
-		{
-			return;
-		}
-
 		int baselineY = plot.y + plot.height;
 		int colCount = Math.max(1, plot.width);
 		int[] minY = new int[colCount];
 		int[] maxY = new int[colCount];
-		boolean[] hasInterval = new boolean[colCount];
+		// Keep only the first interval per pixel. The first click has no predecessor (-1).
+		long[] intervals = new long[colCount + 1];
+		Arrays.fill(intervals, Long.MIN_VALUE);
 		boolean[] colSelected = new boolean[colCount];
 		boolean[] colCapped = new boolean[colCount];
 		Arrays.fill(minY, Integer.MAX_VALUE);
@@ -525,22 +659,27 @@ public class TimelineChartPanel extends JPanel
 
 			int x = timeToX(t, plot);
 			int col = x - plot.x;
-			if (col < 0 || col >= colCount)
+			if (col < 0 || col > colCount)
 			{
 				continue;
 			}
 
 			boolean inSel = t >= selStart && t <= selEnd;
 
-			// Click strip tick
-			g2.setColor(inSel ? IN_SEL_DOT : OUT_SEL_DOT);
-			g2.drawLine(x, stripTop + 2, x, stripTop + STRIP_HEIGHT - 2);
+			if (intervals[col] == Long.MIN_VALUE)
+			{
+				intervals[col] = i == 0 ? -1L : t - clicks.get(i - 1).getTimestamp();
+			}
+			if (col == colCount)
+			{
+				continue;
+			}
+			colSelected[col] |= inSel;
 
 			if (i > 0)
 			{
 				long interval = Math.max(0L, t - clicks.get(i - 1).getTimestamp());
 				int y = intervalToY(interval, plot);
-				hasInterval[col] = true;
 				if (y < minY[col])
 				{
 					minY[col] = y;
@@ -548,10 +687,6 @@ public class TimelineChartPanel extends JPanel
 				if (y > maxY[col])
 				{
 					maxY[col] = y;
-				}
-				if (inSel)
-				{
-					colSelected[col] = true;
 				}
 				if (interval > MAX_INTERVAL_MS)
 				{
@@ -562,12 +697,19 @@ public class TimelineChartPanel extends JPanel
 
 		for (int col = 0; col < colCount; col++)
 		{
-			if (!hasInterval[col])
+			if (intervals[col] == Long.MIN_VALUE)
 			{
 				continue;
 			}
 			int x = plot.x + col;
 			boolean inSel = colSelected[col];
+
+			g2.setColor(inSel ? IN_SEL_DOT : OUT_SEL_DOT);
+			g2.drawLine(x, stripTop + 2, x, stripTop + STRIP_HEIGHT - 2);
+			if (minY[col] == Integer.MAX_VALUE)
+			{
+				continue;
+			}
 
 			g2.setColor(inSel ? IN_SEL_STEM : OUT_SEL_STEM);
 			g2.drawLine(x, baselineY, x, minY[col]);
@@ -587,6 +729,7 @@ public class TimelineChartPanel extends JPanel
 				g2.fillRect(x - 1, minY[col] - 4, 3, 2);
 			}
 		}
+		return intervals;
 	}
 
 	private void drawEmptyHint(Graphics2D g2, Rectangle plot)
@@ -669,26 +812,22 @@ public class TimelineChartPanel extends JPanel
 		g2.drawString(label, pillX + (pillW - fm.stringWidth(label)) / 2, textY);
 	}
 
-	private void drawHoverTooltip(Graphics2D g2, Rectangle plot, List<ClickRecord> clicks, long selStart)
+	private void drawHoverTooltip(Graphics2D g2, Rectangle plot, long selStart)
 	{
 		long hoverTime = xToTime(hoverPoint.x, plot);
 		String timeStr = timeSecFmt.format(new Date(hoverTime));
 
 		Long nearestInterval = null;
 		int bestDist = 14;
-		for (int i = 0; i < clicks.size(); i++)
+		int center = hoverPoint.x - plot.x;
+		for (int col = Math.max(0, center - 13); col <= Math.min(plot.width, center + 13); col++)
 		{
-			long t = clicks.get(i).getTimestamp();
-			if (t < viewStartMs || t > viewEndMs)
+			long interval = hoverIntervals[col];
+			int distance = Math.abs(col - center);
+			if (interval != Long.MIN_VALUE && distance < bestDist)
 			{
-				continue;
-			}
-			int cx = timeToX(t, plot);
-			int d = Math.abs(cx - hoverPoint.x);
-			if (d < bestDist)
-			{
-				bestDist = d;
-				nearestInterval = i > 0 ? (t - clicks.get(i - 1).getTimestamp()) : null;
+				bestDist = distance;
+				nearestInterval = interval < 0 ? null : interval;
 			}
 		}
 
@@ -739,7 +878,7 @@ public class TimelineChartPanel extends JPanel
 			return DragTarget.NONE;
 		}
 		long now = getEffectiveNowMs();
-		long firstRef = autoTrackLog.isEmpty() ? getDomainStartMs() : autoTrackLog.getFirstClickTime();
+		long firstRef = getFirstReferenceMs(now);
 		int startX = timeToX(selectionModel.resolveStartMs(firstRef, now), plot);
 		int endX = timeToX(selectionModel.resolveEndMs(firstRef, now), plot);
 
@@ -793,22 +932,13 @@ public class TimelineChartPanel extends JPanel
 
 	private void showContextMenu(MouseEvent e, Rectangle plot)
 	{
-		long clickedTime = xToTime(e.getX(), plot);
-		long now = getEffectiveNowMs();
-		long firstRef = autoTrackLog.isEmpty() ? getDomainStartMs() : autoTrackLog.getFirstClickTime();
-		String timeLabel = timeSecFmt.format(new Date(clickedTime));
-
-		JPopupMenu menu = new JPopupMenu();
-		menu.add(menuItem("Set Start Marker (" + timeLabel + ")",
-			() -> selectionModel.setStartMarker(clickedTime, firstRef, now)));
-		menu.add(menuItem("Set End Marker (" + timeLabel + ")",
-			() -> selectionModel.setEndMarker(clickedTime, firstRef, now)));
-		menu.addSeparator();
-		menu.add(menuItem("Select Full Session", selectionModel::resetToFull));
-		menu.add(menuItem("Zoom to Selection", this::fitSelection));
-		menu.add(menuItem("Reset Zoom (Fit All)", this::fitAll));
-
-		menu.show(this, e.getX(), e.getY());
+		menuTime = xToTime(e.getX(), plot);
+		String timeLabel = timeSecFmt.format(new Date(menuTime));
+		startItem.setText("Set Start Marker (" + timeLabel + ")");
+		endItem.setText("Set End Marker (" + timeLabel + ")");
+		hoverPoint = null;
+		repaint();
+		contextMenu.show(this, e.getX(), e.getY());
 	}
 
 	private class MouseHandler extends MouseAdapter
@@ -816,6 +946,10 @@ public class TimelineChartPanel extends JPanel
 		@Override
 		public void mousePressed(MouseEvent e)
 		{
+			if (draggingMarker())
+			{
+				return;
+			}
 			Rectangle plot = getPlotRect();
 			if (SwingUtilities.isRightMouseButton(e))
 			{
@@ -827,7 +961,7 @@ public class TimelineChartPanel extends JPanel
 			long domainStart = getDomainStartMs();
 			long domainEnd = getDomainEndMs(now);
 			ensureViewport(domainStart, domainEnd);
-			long firstRef = autoTrackLog.isEmpty() ? domainStart : autoTrackLog.getFirstClickTime();
+			long firstRef = getFirstReferenceMs(now);
 
 			if (SwingUtilities.isMiddleMouseButton(e))
 			{
@@ -862,6 +996,7 @@ public class TimelineChartPanel extends JPanel
 			DragTarget hit = hitTestMarker(e.getPoint(), plot);
 			if (hit == DragTarget.START_MARKER || hit == DragTarget.END_MARKER)
 			{
+				selectionModel.setAdjusting(true);
 				dragTarget = hit;
 				return;
 			}
@@ -889,7 +1024,7 @@ public class TimelineChartPanel extends JPanel
 			long now = getEffectiveNowMs();
 			long domainStart = getDomainStartMs();
 			long domainEnd = getDomainEndMs(now);
-			long firstRef = autoTrackLog.isEmpty() ? domainStart : autoTrackLog.getFirstClickTime();
+			long firstRef = getFirstReferenceMs(now);
 
 			if (dragTarget == DragTarget.START_MARKER)
 			{
@@ -939,7 +1074,15 @@ public class TimelineChartPanel extends JPanel
 		@Override
 		public void mouseReleased(MouseEvent e)
 		{
-			dragTarget = DragTarget.NONE;
+			if (draggingMarker() && !SwingUtilities.isLeftMouseButton(e))
+			{
+				return;
+			}
+			if (dragTarget != DragTarget.NONE)
+			{
+				finishDrag();
+				refreshChart();
+			}
 			updateHoverCursor(e.getPoint());
 		}
 

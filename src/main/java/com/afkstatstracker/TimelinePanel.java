@@ -336,6 +336,10 @@ public class TimelinePanel extends JPanel
 		refreshTimer.setRepeats(true);
 
 		logListener = () -> SwingUtilities.invokeLater(() -> {
+			if (!refreshTimer.isRunning())
+			{
+				return;
+			}
 			if (chartPanel.isLivePreview())
 			{
 				refresh();
@@ -345,7 +349,12 @@ public class TimelinePanel extends JPanel
 				updateHeaderStatusOnly();
 			}
 		});
-		selectionListener = () -> SwingUtilities.invokeLater(this::refresh);
+		selectionListener = () -> SwingUtilities.invokeLater(() -> {
+			if (refreshTimer.isRunning())
+			{
+				refresh();
+			}
+		});
 		autoTrackLog.addListener(logListener);
 		selectionModel.addListener(selectionListener);
 
@@ -415,18 +424,14 @@ public class TimelinePanel extends JPanel
 		}
 
 		long effectiveNow = chartPanel.getEffectiveNowMs();
-		List<ClickRecord> visibleClicks = chartPanel.isLivePreview()
-			? autoTrackLog.getClicks()
-			: autoTrackLog.getClicksInRange(Long.MIN_VALUE, effectiveNow);
-		long domainStart = Math.min(autoTrackLog.getTrackingStartTime(), autoTrackLog.getFirstClickTime());
-		long firstRef = visibleClicks.isEmpty() ? domainStart : visibleClicks.get(0).getTimestamp();
-		long span = visibleClicks.isEmpty() ? 0L : Math.max(0L, effectiveNow - firstRef);
+		int count = chartPanel.isLivePreview() ? autoTrackLog.getClickCount() : autoTrackLog.upperBound(effectiveNow);
+		long span = count == 0 ? 0L : Math.max(0L, effectiveNow - autoTrackLog.getFirstClickTime());
 
 		if (chartPanel.isLivePreview())
 		{
 			overallSummaryLabel.setText(String.format(
 				"Overall: %d clicks · %s",
-				visibleClicks.size(),
+				count,
 				DurationFormatter.format(span)));
 		}
 		else
@@ -434,7 +439,7 @@ public class TimelinePanel extends JPanel
 			overallSummaryLabel.setText(String.format(
 				"Frozen %s: %d clicks · %s",
 				rangeFmt.format(new Date(effectiveNow)),
-				visibleClicks.size(),
+				count,
 				DurationFormatter.format(span)));
 		}
 	}
@@ -442,14 +447,13 @@ public class TimelinePanel extends JPanel
 	public void refresh()
 	{
 		updateHeaderStatusOnly();
+		if (selectionModel.isAdjusting())
+		{
+			return;
+		}
 
 		long effectiveNow = chartPanel.getEffectiveNowMs();
-		List<ClickRecord> visibleClicks = chartPanel.isLivePreview()
-			? autoTrackLog.getClicks()
-			: autoTrackLog.getClicksInRange(Long.MIN_VALUE, effectiveNow);
-		long domainStart = Math.min(autoTrackLog.getTrackingStartTime(), autoTrackLog.getFirstClickTime());
-		long firstRef = visibleClicks.isEmpty() ? domainStart : visibleClicks.get(0).getTimestamp();
-
+		long firstRef = chartPanel.getFirstReferenceMs(effectiveNow);
 		long selStart = selectionModel.resolveStartMs(firstRef, effectiveNow);
 		long selEnd = selectionModel.resolveEndMs(firstRef, effectiveNow);
 		List<ClickRecord> slice = autoTrackLog.getClicksInRange(selStart, Math.min(selEnd, effectiveNow));
@@ -485,7 +489,7 @@ public class TimelinePanel extends JPanel
 			updatingNameField = false;
 		}
 
-		chartPanel.repaint();
+		chartPanel.refreshChart();
 	}
 
 	private void onNameTyped()

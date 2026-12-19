@@ -9,6 +9,18 @@ import static org.junit.Assert.assertTrue;
 public class AutoTrackLogTest
 {
 	@Test
+	public void testThreeHourDemoSession()
+	{
+		long now = 20_000_000L;
+		AutoTrackLog log = new AutoTrackLog(now);
+		AfkStatsTrackerPlugin.seedDemoSession(log, now);
+		assertEquals(21_600, log.getClickCount());
+		assertEquals(now - 10_800_000L, log.getTrackingStartTime());
+		assertEquals(now - 500L, log.getLastClickTime());
+		assertEquals(7200, log.getClicksInRange(now - 3_600_000L, now).size());
+	}
+
+	@Test
 	public void testRecordAndRangeSlice()
 	{
 		AutoTrackLog log = new AutoTrackLog(1_000L);
@@ -25,6 +37,23 @@ public class AutoTrackLogTest
 		assertEquals(2, slice.size());
 		assertEquals(5_000L, slice.get(0).getTimestamp());
 		assertEquals(9_000L, slice.get(1).getTimestamp());
+	}
+
+	@Test
+	public void testZoomIncludesPreviousClickWithoutCountingIt()
+	{
+		AutoTrackLog log = new AutoTrackLog(0);
+		for (int t : new int[]{10, 30, 20, 20, 40})
+		{
+			log.recordClick(t, 0, 0, 800, 600);
+		}
+		assertEquals(3, log.upperBound(20));
+		assertEquals(2, log.getClicksInRange(20, 20).size());
+		List<ClickRecord> chart = log.getChartClicks(20, 30);
+		assertEquals(4, chart.size());
+		assertEquals(10, chart.get(0).getTimestamp());
+		assertEquals(30, chart.get(3).getTimestamp());
+		assertTrue(log.getClicksInRange(30, 20).isEmpty());
 	}
 
 	@Test

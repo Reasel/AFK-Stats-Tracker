@@ -6,6 +6,7 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
 import java.util.UUID;
+import java.util.function.IntToLongFunction;
 
 public final class SessionStatsCalculator
 {
@@ -90,32 +91,28 @@ public final class SessionStatsCalculator
 
 	public static long computeConsistency(List<Long> timestamps)
 	{
-		int n = timestamps.size();
+		List<Long> sorted = new ArrayList<>(timestamps);
+		Collections.sort(sorted);
+		return consistency(sorted.size(), sorted::get);
+	}
+
+	private static long consistency(int n, IntToLongFunction timestamp)
+	{
 		if (n < 3)
 		{
 			return 0L;
 		}
-
-		List<Long> sorted = new ArrayList<>(timestamps);
-		Collections.sort(sorted);
-
-		List<Double> intervals = new ArrayList<>(n - 1);
-		for (int i = 1; i < n; i++)
-		{
-			intervals.add((double) (sorted.get(i) - sorted.get(i - 1)));
-		}
-
-		double totalSpan = sorted.get(n - 1) - sorted.get(0);
-		int numIntervals = intervals.size();
-		double meanInterval = totalSpan / numIntervals;
+		int numIntervals = n - 1;
+		double meanInterval = (timestamp.applyAsLong(n - 1) - timestamp.applyAsLong(0)) / (double) numIntervals;
 		if (meanInterval <= 0.0)
 		{
 			return 0L;
 		}
 
 		double sumSqDiff = 0.0;
-		for (double interval : intervals)
+		for (int i = 1; i < n; i++)
 		{
+			double interval = timestamp.applyAsLong(i) - timestamp.applyAsLong(i - 1);
 			double diff = interval - meanInterval;
 			sumSqDiff += diff * diff;
 		}
@@ -189,14 +186,10 @@ public final class SessionStatsCalculator
 		List<ClickRecord> ordered = new ArrayList<>(clicks);
 		ordered.sort(Comparator.comparingLong(ClickRecord::getTimestamp));
 
-		List<Long> timestamps = new ArrayList<>(ordered.size());
-		for (ClickRecord c : ordered)
-		{
-			timestamps.add(c.getTimestamp());
-		}
-
-		long consistency = computeConsistency(timestamps);
-		double avgInterval = computeAverageInterval(timestamps);
+		int n = ordered.size();
+		long consistency = consistency(n, i -> ordered.get(i).getTimestamp());
+		double avgInterval = n < 2 ? 0.0
+			: (ordered.get(n - 1).getTimestamp() - ordered.get(0).getTimestamp()) / (double) (n - 1);
 		double avgDistancePercent = computeAverageDistancePercent(ordered, fallbackCanvasWidth, fallbackCanvasHeight);
 
 		return new SessionStats(
